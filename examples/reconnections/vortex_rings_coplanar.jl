@@ -48,7 +48,7 @@ end
 
 function generate_ring_filaments(
         ::Type{T}, Np, method = QuinticSplineMethod();
-        R, distance,
+        Ls, R, distance,
         angle_degrees = 0.0,
     ) where {T}
     p = Ring()
@@ -58,8 +58,9 @@ function generate_ring_filaments(
     α = deg2rad(angle_degrees) / 2
     rot_l = Rotations.RotX(-α)  # rotation of -α about the X axis
     rot_r = Rotations.RotX(+α)  # rotation of +α about the X axis
-    Sl = define_curve(p; scale, orientation, rotate = rot_l, translate = (-(R + h), 0, 0))  # left ring
-    Sr = define_curve(p; scale, orientation, rotate = rot_r, translate = (+(R + h), 0, 0))  # right ring
+    origin = Ls ./ 2
+    Sl = define_curve(p; scale, orientation, rotate = rot_l, translate = origin .+ (-(R + h), 0, 0))  # left ring
+    Sr = define_curve(p; scale, orientation, rotate = rot_r, translate = origin .+ (+(R + h), 0, 0))  # right ring
     [
         Filaments.init(Sl, ClosedFilament{T}, Np, method),
         Filaments.init(Sr, ClosedFilament{T}, Np, method),
@@ -81,7 +82,7 @@ function run_reconnections(
     # Initialise vortex rings
     angle_degrees = 0
 
-    fs = generate_ring_filaments(T, Np, method; R, distance, angle_degrees,)
+    fs = generate_ring_filaments(T, Np, method; Ls = params.Ls, R, distance, angle_degrees,)
 
     # Initialise problem
     tsim = tsim_factor * distance^2 / params.Γ
@@ -104,10 +105,7 @@ function run_reconnections(
         reconnect,
         dissipation,
         refinement, adaptivity,
-        fold_periodic = false,
     )
-
-    mkpath(outdir)
 
     # Run solver
     times = T[]
@@ -134,13 +132,13 @@ function run_reconnections(
         push!(dts, dt)
 
         cd(outdir) do
-            local fname = "reconnect_points_$nstep.vtkhdf"
-            @timeit to "Write VTKHDF (R1)" write_vtkhdf(fname, fs; refinement = 1) do io
+            local fname = "vortex_rings_coplanar_$nstep.vtkhdf"
+            @timeit to "Write VTKHDF" save_checkpoint(fname, iter; refinement = 1) do io
                 io["velocity"] = iter.vs
                 io["Curvature"] = CurvatureScalar()
             end
             tsf[t] = fname
-            save("reconnect_points.vtkhdf.series", tsf)
+            save("vortex_rings_coplanar.vtkhdf.series", tsf)
         end
 
         if nstep % 10 == 0
@@ -158,13 +156,22 @@ end
 ##
 
 Ls = (2π, 2π, 2π)
-Ns = (32, 32, 32)
-params = generate_biot_savart_parameters(; Ls, Ns)
+Ns = (24, 24, 24)
+splitting = KaiserBesselSplitting(; Ls, Ns, rtol = 1.0e-6)
+params = ParamsBiotSavart(;
+    Γ = 1.0, a = 1.0e-6, Δ = 0, splitting,
+    backend_short = CellListsBackend(2),
+    backend_long = NonuniformFFTsBackend(CPU(); σ = 1.5, m = HalfSupport(4)),
+    quadrature = GaussLegendre(3),
+    quadrature_near_singularity = GaussLegendre(3),
+    lia_segment_fraction = 0.2,
+)
 
 dissipation = NoDissipation()
 # dissipation = SmallScaleDissipationBS(; kdiss = 14, α = 1.0)
 
 outdir = "output"
+mkpath(outdir)
 
 results = run_reconnections(
     params;
@@ -177,7 +184,7 @@ results = run_reconnections(
 
 ##
 
-(; iter, times, energies, helicities, impulse, vortex_length,) = results
+(; iter, times, energies, helicities, impulse, vortex_length) = results
 
 impulse_norm = map(norm, impulse);
 
