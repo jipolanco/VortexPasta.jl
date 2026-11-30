@@ -230,7 +230,7 @@ When the mean filament vorticity is non-zero, one must compensate it by adding a
 vorticity ``\bm{ω}_{0} = -⟨ \bm{ω} ⟩``, so that the total circulation around the
 volume is zero.
 This should be interpreted by considering that computations are performed in a **rotating
-reference frame** with rotation rate ``\bm{Ω} = 2 ⟨ \bm{ω} ⟩ = -2 \bm{ω}_{0}``.
+reference frame** with rotation rate ``\bm{Ω} = ⟨ \bm{ω} ⟩ / 2 = - \bm{ω}_{0} / 2``.
 
 In practice, in the long-range component of Ewald summation, this compensation is done
 implicitly by setting the zero mode ``\hat{\bm{\omega}}(\bm{k} = \bm{0}) = \bm{0}``. As for
