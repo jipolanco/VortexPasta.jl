@@ -1,2 +1,8 @@
 [workspace]
-projects = ["kelvin_waves", "reconnections", "vortex_ring", "performance"]
+projects = [
+  "kelvin_waves",
+  "performance",
+  "reconnections",
+  "tkachenko",
+  "vortex_ring",
+]

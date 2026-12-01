@@ -13,7 +13,7 @@ export init, solve!, step!, VortexFilamentProblem, VortexFilamentSolver,
        MinimalEnergy,
        ParamsBiotSavart,                                          # from ..BiotSavart
        NoReconnections, ReconnectBasedOnDistance, ReconnectFast,  # from ..Reconnections
-       PointData, FieldData,  # from FilamentIO
+       PointData, FieldData, TimeSeriesFile,  # from FilamentIO
        reset_timer!  # from TimerOutputs
 
 using ..VortexPasta: VortexPasta  # version()
@@ -38,7 +38,7 @@ using ..Filaments:
     RefinementCriterion,
     NoRefinement
 
-using ..FilamentIO: FilamentIO, PointData, FieldData
+using ..FilamentIO: FilamentIO, PointData, FieldData, TimeSeriesFile
 
 using ..Reconnections:
     Reconnections,

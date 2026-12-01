@@ -5,6 +5,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added
+
+- `Timestepping` now reexports `TimeSeriesFile` (so that one doesn't need to do
+  `using VortexPasta.FilamentIO` if `VortexPasta.Timestepping` is loaded).
+
+- Add 2D Tkachenko wave example (using point vortex simulations in rotating frame).
+
 ## [0.36.2] - 2026-11-27
 
 ### Added
