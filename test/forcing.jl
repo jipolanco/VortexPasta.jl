@@ -17,7 +17,12 @@ using StableRNGs
 using Test
 
 # KernelAbstractions backends to test GPU implementations on the CPU.
-const BACKENDS_GPU = (POCLBackend(), JLBackend())
+if VERSION < v"1.12"
+    # JLBackend fails on Julia 1.11 (error in KA kernel compilation).
+    const BACKENDS_GPU = (POCLBackend(),)
+else
+    const BACKENDS_GPU = (POCLBackend(), JLBackend())
+end
 
 include("jlarray_compat.jl")  # to make things work with JLArrays
 
