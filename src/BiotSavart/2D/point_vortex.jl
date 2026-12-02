@@ -178,7 +178,7 @@ function do_longrange!(
 
             @timeit to "Copy point charges (host -> device)" begin
                 copy_host_to_device!(pointdata.points, pointdata_cpu.points, pointdata.buf_host)
-                copy_host_to_device!(pointdata.signs, pointdata_cpu.signs, pointdata.buf_host)  # we prefer transferring UPs and DOWNs (UInt8)
+                copy_host_to_device!(pointdata.signs, pointdata_cpu.signs, pointdata.buf_host_signs)  # we prefer transferring UPs and DOWNs (UInt8)
             end
             @assert pointdata.points !== pointdata_cpu.points  # we don't want to modify `pointdata_cpu`!
             @timeit to "Process point charges" process_point_charges!(cache)  # modifies pointdata (points and nodes)
@@ -243,7 +243,7 @@ function do_shortrange!(
 
             @timeit to "Copy point charges (host -> device)" begin
                 copy_host_to_device!(pointdata.points, pointdata_cpu.points, pointdata.buf_host)
-                copy_host_to_device!(pointdata.signs, pointdata_cpu.signs, pointdata.buf_host)  # we prefer transferring UPs and DOWNs (UInt8)
+                copy_host_to_device!(pointdata.signs, pointdata_cpu.signs, pointdata.buf_host_signs)  # we prefer transferring UPs and DOWNs (UInt8)
             end
             @assert pointdata.points !== pointdata_cpu.points  # we don't want to modify `pointdata_cpu`!
 

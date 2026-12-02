@@ -135,7 +135,7 @@ end
 
 ## ========================================================================================== ##
 
-function copy_host_to_device!(dst::AbstractVector, src::AbstractVector, buf::HostVector)
+function copy_host_to_device!(dst::AbstractVector{T}, src::AbstractVector{T}, buf::HostVector{T}) where {T}
     @assert KA.get_backend(buf) == KA.get_backend(dst)
     n = length(src)
     resize_no_copy!(buf, n)

@@ -4,12 +4,14 @@ struct PointVortexData{
         Scalars <: AbstractVector{T},
         Signs <: AbstractVector{SignValue},
         HostBuf <: HostVector{T},
+        HostBufSigns <: HostVector{SignValue},
     } <: AbstractPointData{T}
     points::Vecs       # vortex locations in the actual physical domain of periods Ls = (Lx, Ly)
     points_mod::Vecs   # vortex locations to be passed to the long-range backend (in [0, 2π]² for NonuniformFFTsBackend)
     signs::Signs
     charges::Scalars   # charges (signs) as real values
     buf_host::HostBuf  # buffer for host-device transfers
+    buf_host_signs::HostBufSigns
 end
 
 get_source_points_shortrange(data::PointVortexData) = data.points       # input points for short-range backend (not rescaled)
@@ -25,6 +27,7 @@ get_destination_points_longrange(data::PointVortexData) = data.points_mod  # out
         adapt(to, p.signs),
         adapt(to, p.charges),
         adapt(to, p.buf_host),
+        adapt(to, p.buf_host_signs),
     )
 end
 
@@ -34,12 +37,17 @@ function PointVortexData(::Type{T}) where {T <: AbstractFloat}
     signs = Vector{SignValue}(undef, 0)
     charges = Vector{T}(undef, 0)
     buf_host = HostVector{T}(undef, CPU(), 0)  # not very useful to have this with backend = CPU, but adapt_structure will take care of changing the backend
-    PointVortexData(points, points_mod, signs, charges, buf_host)
+    buf_host_signs = HostVector{SignValue}(undef, CPU(), 0)
+    PointVortexData(points, points_mod, signs, charges, buf_host, buf_host_signs)
 end
 
 function Base.copy(data::PointVortexData)
     buf_host = similar(data.buf_host, 0)
-    PointVortexData(copy(data.points), copy(data.points_mod), copy(data.signs), copy(data.charges), buf_host)
+    buf_host_signs = similar(data.buf_host_signs, 0)
+    PointVortexData(
+        copy(data.points), copy(data.points_mod), copy(data.signs),
+        copy(data.charges), buf_host, buf_host_signs,
+    )
 end
 
 # This may be used by the long-range backend to rescale coordinates to match the backend's

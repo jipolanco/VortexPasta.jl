@@ -5,6 +5,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## Fixed
+
+- Fix point vortex simulations on GPU (tested with CUDA; AMDGPU not tried yet).
+
 ### Added
 
 - `Timestepping` now reexports `TimeSeriesFile` (so that one doesn't need to do
