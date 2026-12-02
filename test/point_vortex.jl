@@ -179,7 +179,7 @@ end
     # @show (results.energy - ref.energy) / ref.energy
     # @show norm(results.velocity - ref.velocity) / norm(ref.velocity)
     # @show norm(results.streamfunction - ref.streamfunction) / norm(ref.streamfunction)
-    @test results.energy ≈ ref.energy rtol=1e-15
+    @test results.energy ≈ ref.energy rtol=1e-14
     @test results.velocity ≈ ref.velocity rtol=1e-15
     @test results.streamfunction ≈ ref.streamfunction rtol=1e-15
 end

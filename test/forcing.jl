@@ -8,12 +8,19 @@ using VortexPasta.SyntheticFields
 using VortexPasta.Timestepping
 using VortexPasta.Diagnostics
 using KernelAbstractions: KernelAbstractions as KA, POCLBackend
+using JLArrays
 using LinearAlgebra: ×, norm
 using UnicodePlots
 using Rotations
 using Random
 using StableRNGs
 using Test
+
+# KernelAbstractions backends to test GPU implementations on the CPU.
+const BACKENDS_GPU = (POCLBackend(), JLBackend())
+
+# Needed for JLArray compatibility with FFTW (this is type piracy!)
+Base.unsafe_convert(::Type{Ptr{T}}, x::JLArray{T}) where {T} = pointer(x)::Ptr{T}
 
 function generate_biot_savart_parameters(::Type{T}; aspect, L = 2π, rcut = L / 3, kws...) where {T}
     Γ = 2.0
@@ -602,7 +609,7 @@ end
             plots && plot_spectra(spectra; title = "Forcing + dissipation")
         end
 
-        let backend_gpu = POCLBackend()
+        for backend_gpu in BACKENDS_GPU
             @testset "Forcing + dissipation ($backend_gpu, SmallScaleDissipationBS)" begin
                 backend_long = NonuniformFFTsBackend(backend_gpu; σ = 1.5, m = HalfSupport(4))
                 backend_short = CellListsBackend(backend_gpu)
@@ -696,27 +703,34 @@ end
         end
     end
 
-    @testset "FourierBandForcingBS + SmallScaleDissipationBS" begin
-        forcing = FourierBandForcingBS(; kmin = 2.01, kmax = 4.01, ε_target = 20.0)
-        dissipation = SmallScaleDissipationBS(; kdiss = 10, ε_target = 10.0)
-        iter = @inferred init(prob, RK4(); forcing, dissipation, dt)
-        @test iter.vL ≈ iter.vs + iter.vdiss + iter.vf
-        ks_flux, fluxes = @inferred Diagnostics.energy_flux(iter, 1.0:1.0:16.0)
-        ε_inj = fluxes.vf[4] - fluxes.vf[2]  # energy injection rate at targeted scales
-        # @show ε_inj
-        @test ε_inj ≈ forcing.ε_target
-        ε_diss_total = -Diagnostics.energy_injection_rate(iter, iter.vdiss)  # total energy dissipation rate by vdiss
-        ε_diss_small = ε_diss_total - fluxes.vdiss[Int(dissipation.kdiss)]   # dissipation rate at targeted scales
-        @test dissipation.ε_target ≈ ε_diss_small
-        if plots
-            let plt = lineplot(ks_flux, fluxes.vf)
-                lineplot!(plt, ks_flux, fluxes.vdiss)
-                hline!(plt, forcing.ε_target)
-                hline!(plt, dissipation.ε_target)
-                vline!(plt, dissipation.kdiss)
-                vline!(plt, forcing.kmin)
-                vline!(plt, forcing.kmax)
-                display(plt)
+    for backend in (CPU(), BACKENDS_GPU...)
+        @testset "FourierBandForcingBS + SmallScaleDissipationBS ($backend)" begin
+            params = ParamsPointVortex(
+                Γ;
+                splitting, backend_short = CellListsBackend(backend), backend_long = NonuniformFFTsBackend(backend),
+            )
+            prob = PointVortexProblem(vortices, tmax, params)
+            forcing = FourierBandForcingBS(; kmin = 2.01, kmax = 4.01, ε_target = 20.0)
+            dissipation = SmallScaleDissipationBS(; kdiss = 10, ε_target = 10.0)
+            iter = @inferred init(prob, RK4(); forcing, dissipation, dt)
+            @test iter.vL ≈ iter.vs + iter.vdiss + iter.vf
+            ks_flux, fluxes = @inferred Diagnostics.energy_flux(iter, 1.0:1.0:16.0)
+            ε_inj = fluxes.vf[4] - fluxes.vf[2]  # energy injection rate at targeted scales
+            # @show ε_inj
+            @test ε_inj ≈ forcing.ε_target
+            ε_diss_total = -Diagnostics.energy_injection_rate(iter, iter.vdiss)  # total energy dissipation rate by vdiss
+            ε_diss_small = ε_diss_total - fluxes.vdiss[Int(dissipation.kdiss)]   # dissipation rate at targeted scales
+            @test dissipation.ε_target ≈ ε_diss_small
+            if plots
+                let plt = lineplot(ks_flux, fluxes.vf)
+                    lineplot!(plt, ks_flux, fluxes.vdiss)
+                    hline!(plt, forcing.ε_target)
+                    hline!(plt, dissipation.ε_target)
+                    vline!(plt, dissipation.kdiss)
+                    vline!(plt, forcing.kmin)
+                    vline!(plt, forcing.kmax)
+                    display(plt)
+                end
             end
         end
     end
