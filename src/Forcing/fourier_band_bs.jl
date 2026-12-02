@@ -178,10 +178,9 @@ function _evaluate_from_geometry_2D!(
     AK.foreachindex(points; block_size = 256) do i
         @inline
         s⃗ = @inbounds points[i]
-        V = eltype(vf_lin)  # usually SVector{2, T}
-        T = eltype(V)
 
         # Compute Fourier-filtered velocity
+        V = eltype(vf_lin)  # usually SVector{2, T}
         vs_filtered = zero(V)
         for n in eachindex(qs)  # iterate over active wavevectors k⃗
             k⃗ = @inbounds SVector(qs[n]) .* Δks
@@ -201,7 +200,7 @@ function _evaluate_from_geometry_2D!(
         if α != 0   # α was prescribed (and possibly α′ as well)
             vf = V(α * vf + α′ * vs_filtered)
         else
-            @inbounds buf_scalar[i] = T(sum(abs2, vf))  # local energy injection rate (taking α = 1 for now, and without Γ/A prefactor)
+            @inbounds buf_scalar[i] = sum(abs2, vf)  # local energy injection rate (taking α = 1 for now, and without Γ/A prefactor)
         end
         @inbounds vf_lin[i] = vf  # store computed forcing velocity
     end

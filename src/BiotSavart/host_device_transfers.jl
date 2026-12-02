@@ -181,6 +181,20 @@ function copy_device_to_host!(dst::AbstractVector, src::AbstractVector, buf::Hos
     dst
 end
 
+# Copy from StructVector (on the GPU) to standard CPU vector.
+# This is currently needed in the 2D version of FourierBandForcingBS (see Forcing module).
+function copy_device_to_host!(dst::Vector{V}, src::StructVector{V}, buf::HostVector) where {V <: SVector}
+    N = length(V)
+    T = eltype(V)
+    dst_as_matrix = reinterpret(reshape, T, dst)
+    for d in 1:N
+        copy_device_to_host!(buf, StructArrays.component(src, d))
+        dst_d = @view dst_as_matrix[d, :]
+        copyto!(dst_d, buf)
+    end
+    dst
+end
+
 # function copy_device_to_host!(dst::StructVector, src::StructVector)
 #     copy_device_to_host!(StructArrays.components(dst), StructArrays.components(src))
 #     dst

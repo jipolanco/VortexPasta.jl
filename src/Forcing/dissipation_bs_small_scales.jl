@@ -108,7 +108,7 @@ struct FourierTruncationCallback{T, Wavenumbers} <: Function
 end
 
 @inline function (f::FourierTruncationCallback)(û::Tuple, idx::Tuple)
-    (; k²_max, wavenumbers,) = f
+    (; k²_max, wavenumbers) = f
     k⃗ = ntuple(d -> @inbounds(wavenumbers[d][idx[d]]), Val(length(idx)))
     k² = sum(abs2, k⃗)
     û_zero = map(v -> zero(v), û)
@@ -120,9 +120,9 @@ function _update_cache!(cache, dissipation::SmallScaleDissipationBS, cache_bs::A
     # Interpolate Fourier-truncated Biot-Savart velocities at filament locations (results
     # are written somewhere in cache.longrange).
     (; vs_filtered) = cache
-    (; kdiss,) = dissipation
+    (; kdiss) = dissipation
     (; longrange) = cache_bs
-    (; wavenumbers, state,) = BiotSavart.get_longrange_field_fourier(longrange)
+    (; wavenumbers, state) = BiotSavart.get_longrange_field_fourier(longrange)
     @assert state.quantity == :velocity && state.smoothing_scale == 0
     # Interpolate Fourier velocity, but first discarding Fourier coefficients k > kdiss.
     kdiss² = kdiss * kdiss
@@ -140,18 +140,26 @@ function evaluate!(
         vs::AbstractVector, vortices_in::PointVortexState, time, cache_bs::PointVortexCache;
         to = TimerOutput(),
     ) where {T}
-    # 1. Interpolate vs^< (Fourier-truncated BS velocity) onto cache.longrange
     (; vs_filtered) = cache
+    (; pointdata) = cache_bs.longrange
+    (; buf_host) = pointdata
+    (; signs) = vortices_in
+
+    # 1. Interpolate vs^< (Fourier-truncated BS velocity) onto cache.longrange
     @timeit to "(1) Interpolate filtered velocity" _update_cache!(cache, dissipation, cache_bs)  # updates vs_filtered with low-pass-filtered velocity
+
+    # 2. Copy to CPU, then do everything on the CPU (assuming for now that `vs` and `vdiss` are on the CPU).
+    @assert eachindex(vdiss) == eachindex(vs_filtered)
+    @assert AK.get_backend(vdiss) == AK.get_backend(vs) == AK.CPU()
+    @timeit to "(2) Copy filtered velocity (GPU -> CPU)" copy_device_to_host!(vdiss, vs_filtered, buf_host)
 
     # 2. Iterate over vortex points to obtain the actual dissipation velocity
     ẑ = BiotSavart.ZetaHat()
-    (; signs) = vortices_in
-    @assert eachindex(signs) == eachindex(vdiss) == eachindex(vs_filtered)
-    @timeit to "(2) Compute dissipation velocity" AK.foreachindex(vdiss) do i
+    @assert eachindex(signs) == eachindex(vdiss)
+    @timeit to "(3) Compute dissipation velocity" AK.foreachindex(vdiss) do i
         @inline
         @inbounds begin
-            v⃗_hi = vs[i] - vs_filtered[i]  # high-pass filtered velocity
+            v⃗_hi = vs[i] - vdiss[i]  # high-pass filtered velocity
             s = signs[i]
             v⃗_diss = s * (v⃗_hi × ẑ)   # dissipation velocity (without α coefficient) -- this already includes the negative sign for dissipation: v⃗ × s⃗′ = -s⃗′ × v⃗
             vdiss[i] = if dissipation.α != 0
@@ -167,13 +175,13 @@ function evaluate!(
         return nothing
     end
 
-    @timeit to "(3) Estimate dissipation rate" begin
+    @timeit to "(4) Estimate dissipation rate" begin
         ε_total = AK.mapreduce(+, vdiss) do v⃗_diss
             sum(abs2, v⃗_diss)
         end * cache.prefactor
     end
 
-    @timeit to "(4) Rescale dissipation velocity" let
+    @timeit to "(5) Rescale dissipation velocity" let
         local α = dissipation.ε_target / ε_total
         @. vdiss *= α
     end
