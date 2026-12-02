@@ -19,8 +19,7 @@ using Test
 # KernelAbstractions backends to test GPU implementations on the CPU.
 const BACKENDS_GPU = (POCLBackend(), JLBackend())
 
-# Needed for JLArray compatibility with FFTW (this is type piracy!)
-Base.unsafe_convert(::Type{Ptr{T}}, x::JLArray{T}) where {T} = pointer(x)::Ptr{T}
+include("jlarray_compat.jl")  # to make things work with JLArrays
 
 function generate_biot_savart_parameters(::Type{T}; aspect, L = 2π, rcut = L / 3, kws...) where {T}
     Γ = 2.0
