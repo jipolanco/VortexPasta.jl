@@ -1,5 +1,3 @@
-using LinearAlgebra: ×, norm
-using StaticArrays: MVector, MMatrix, SVector, SMatrix
 using ..Filaments: deperiodise_separation, Segment, segments
 
 # SIMD-specific stuff, in particular for erf implementation

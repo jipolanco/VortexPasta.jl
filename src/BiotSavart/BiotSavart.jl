@@ -44,7 +44,9 @@ using KernelAbstractions:
     KernelAbstractions as KA, @kernel, @index, @Const
 using AcceleratedKernels: AcceleratedKernels as AK
 
+using StaticArrays: MVector, MMatrix, SVector, SMatrix
 using StructArrays: StructArrays, StructVector, StructArray
+using LinearAlgebra: ×, norm
 using TimerOutputs: TimerOutputs, TimerOutput, @timeit, reset_timer!
 
 abstract type OutputField end

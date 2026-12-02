@@ -1,5 +1,4 @@
 export NaiveShortRangeBackend
-using StaticArrays: MVector
 
 @doc raw"""
     NaiveShortRangeBackend <: ShortRangeBackend
