@@ -138,10 +138,14 @@ end
 function copy_host_to_device!(dst::AbstractVector{T}, src::AbstractVector{T}, buf::HostVector{T}) where {T}
     @assert KA.get_backend(buf) == KA.get_backend(dst)
     n = length(src)
-    resize_no_copy!(buf, n)
     resize_no_copy!(dst, n)
-    copyto!(buf, src)  # copy host_unpinned -> host_pinned
-    copyto!(dst, buf)  # copy host_pinned -> device (synchronous)
+    if KA.get_backend(dst) == KA.get_backend(src)
+        copyto!(dst, src)  # direct copy, no need for buffer
+    else
+        resize_no_copy!(buf, n)
+        copyto!(buf, src)  # copy host_unpinned -> host_pinned
+        copyto!(dst, buf)  # copy host_pinned -> device (synchronous)
+    end
     dst
 end
 
@@ -176,8 +180,12 @@ function copy_device_to_host!(buf::HostVector, src::AbstractVector)
 end
 
 function copy_device_to_host!(dst::AbstractVector, src::AbstractVector, buf::HostVector)
-    copy_device_to_host!(buf, src)
-    copyto!(dst, buf)
+    if KA.get_backend(dst) == KA.get_backend(src)
+        copyto!(dst, src)  # direct copy, no need for buffer
+    else
+        copy_device_to_host!(buf, src)
+        copyto!(dst, buf)
+    end
     dst
 end
 
@@ -188,9 +196,14 @@ function copy_device_to_host!(dst::Vector{V}, src::StructVector{V}, buf::HostVec
     T = eltype(V)
     dst_as_matrix = reinterpret(reshape, T, dst)
     for d in 1:N
-        copy_device_to_host!(buf, StructArrays.component(src, d))
+        src_d = StructArrays.component(src, d)
         dst_d = @view dst_as_matrix[d, :]
-        copyto!(dst_d, buf)
+        if KA.get_backend(dst) == KA.get_backend(src)
+            copyto!(dst_d, src_d)  # direct copy, no need for buffer
+        else
+            copy_device_to_host!(buf, src_d)
+            copyto!(dst_d, buf)
+        end
     end
     dst
 end
