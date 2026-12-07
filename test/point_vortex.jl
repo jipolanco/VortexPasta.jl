@@ -83,6 +83,19 @@ N = 21  # odd number to make sure the charge is not neutral
 rng = StableRNG(43)
 vortices = generate_point_vortices(rng, N, Ls)
 
+@testset "PointVortexState" begin
+    vorts = copy(vortices)
+    N = length(vorts)
+    @test vorts[begin] == (vorts.points[begin], vorts.signs[begin])
+    @test vorts[end] == (vorts.points[end], vorts.signs[end])
+    x, s = vorts[end]
+    @test (x, s) == popat!(vorts, N)
+    @test length(vorts) == N - 1
+    @test vorts[end][1] != x
+    vorts[end] = x
+    @test vorts[end][1] == x
+end
+
 # Base run
 backend = CPU()
 backend_short = CellListsBackend(backend)

@@ -90,9 +90,15 @@ end
 
 Base.eltype(::PointVortexState{T}) where {T} = T
 Base.eachindex(pv::PointVortexState) = eachindex(pv.points, pv.signs)  # fails if they have different lengths
+Base.firstindex(pv::PointVortexState) = first(eachindex(pv))
+Base.lastindex(pv::PointVortexState) = last(eachindex(pv))
 Base.length(pv::PointVortexState) = length(eachindex(pv))
 Base.isempty(pv::PointVortexState) = iszero(length(pv))
 Base.copy(pv::PointVortexState) = PointVortexState(copy(pv.points), copy(pv.signs))
+Base.@propagate_inbounds Base.getindex(pv::PointVortexState, i) = (pv.points[i], pv.signs[i])
+Base.@propagate_inbounds Base.setindex!(pv::PointVortexState, x::Vec2, i) = pv.points[i] = x
+Base.@propagate_inbounds Base.popat!(pv::PointVortexState, i::Integer) = (popat!(pv.points, i), popat!(pv.signs, i))
+Base.@propagate_inbounds Base.push!(pv::PointVortexState, arg::Tuple{Vec2, SignValue}) = (push!(pv.points, arg[1]), push!(pv.signs, arg[2]))
 
 include("params.jl")
 include("pointdata.jl")
