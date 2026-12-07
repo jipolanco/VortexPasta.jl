@@ -89,6 +89,7 @@ function to_transparent_colourmap!(cmap::AbstractVector{<:RGBA})
     cmap
 end
 
+# Case of a 3D field
 function results_to_vtkhdf(filename, coords::NTuple{3, AbstractRange}, datasets::Pair{String}...)
     dims = map(length, coords)
     HDF5.h5open(filename, "w") do io
@@ -105,6 +106,44 @@ function results_to_vtkhdf(filename, coords::NTuple{3, AbstractRange}, datasets:
             gpoint[name] = data
         end
     end
+end
+
+# Case of a 2D field
+function results_to_vtkhdf(filename, coords_in::NTuple{2, AbstractRange{T}}, datasets::Pair{String}...) where {T}
+    zs = zero(T):zero(T)
+    coords = (coords_in..., zs)
+    dims = map(length, coords)
+    HDF5.h5open(filename, "w") do io
+        gtop = HDF5.create_group(io, "VTKHDF")
+        attrs = HDF5.attributes(gtop)
+        attrs["Version"] = [2, 2]  # VTKHDF format version
+        attrs["Type"] = "ImageData"
+        attrs["WholeExtent"] = [0, dims[1] - 1, 0, dims[2] - 1, 0, dims[3] - 1]
+        attrs["Origin"] = collect(map(first, coords))
+        attrs["Spacing"] = collect(map(step, coords))
+        attrs["Direction"] = [1, 0, 0, 0, 1, 0, 0, 0, 1]
+        gpoint = HDF5.create_group(gtop, "PointData")
+        for (name, data) in datasets
+            field_to_vthkdf(gpoint, name, data)
+        end
+    end
+end
+
+# Write 2D scalar field
+function field_to_vthkdf(g, name, u::AbstractMatrix)
+    g[name] = u
+end
+
+# Write 2D vector field
+function field_to_vthkdf(g, name, us::NTuple{N, AbstractMatrix{T}}) where {N, T}
+    dims = size(us[1])
+    datatype = HDF5.datatype(T)
+    dataspace = HDF5.dataspace((N, dims...))
+    dset = HDF5.create_dataset(g, name, datatype, dataspace)
+    for n in 1:N
+        dset[n, :, :] = us[n]
+    end
+    nothing
 end
 
 # Analyse simulation results
@@ -250,11 +289,11 @@ vortices = PointVortexState(points, signs)
 Ω = params.Γ / (2 * ℓ^2)
 
 # Random perturbation
-rng = StableRNG(42)
-Axy_rms = ℓ / 100
-for i in eachindex(points)
-    points[i] += Axy_rms * randn(rng, Vec2{T})
-end
+# rng = StableRNG(42)
+# Axy_rms = ℓ / 100
+# for i in eachindex(points)
+#     points[i] += Axy_rms * randn(rng, Vec2{T})
+# end
 
 # Perturb a single vortex
 # let i = length(vortices) ÷ 3
@@ -272,21 +311,24 @@ end
 # end
 
 # Perturb a single mode
-# let kx = 2 * 2π / Lx, A = ℓ / 100
+# let kx = 2 * 2π / Lx, ky = 3 * 2π / Ly, A = ℓ / 100
 #     for i in eachindex(points)
-#         x = points[i].x
-#         points[i] += A * Vec2(cos(kx * x), 0)
+#         x, y = points[i]
+#         points[i] += A * Vec2(cos(kx * x), cos(ky * y))
 #     end
 # end
 
 # Localised perturbation
-# let σ = 2 * ℓ, A = ℓ / 100, x⃗₀ = Vec2(Lx / 2, Ly / 2)
-#     for i in eachindex(points)
-#         r⃗ = points[i] - x⃗₀
-#         r² = sum(abs2, r⃗)
-#         points[i] += A * normalize(r⃗) * exp(-r² / (2 * σ^2))
-#     end
-# end
+let σ = 2 * ℓ, A = ℓ / 5, x⃗₀ = Vec2(Lx / 2, Ly / 2)
+    # Make sure the perturbation centre is right on a point vortex
+    local dmin, j = findmin(x⃑ -> sum(abs2, x⃑ - x⃗₀), points)
+    x⃗₀ = points[j]
+    for i in eachindex(points)
+        r⃗ = points[i] - x⃗₀
+        r² = sum(abs2, r⃗)
+        points[i] += A * (r⃗ / σ) * exp(-r² / (2 * σ^2))
+    end
+end
 
 # Initialise arrays and FFT plan for obtaining coarse-grained velocity field in physical space
 (; Ns) = params.splitting
@@ -300,7 +342,7 @@ dx = Ls[1] / Ns[1]
 ## Run simulation
 
 nrotations = 100
-step_field2D = 2  # every how many steps to save a coarse-grained velocity field snapshot
+step_field2D = 1  # every how many steps to save a coarse-grained velocity field snapshot
 Trot = 2π / Ω  # rotation period
 Tsim = nrotations * Trot
 dt = Trot * 0.25
@@ -346,13 +388,23 @@ end
 outdir = "output"
 mkpath(outdir)
 tsf = TimeSeriesFile()
+tsf_grid = TimeSeriesFile()
 
 while iter.t < iter.prob.tspan[2]
     local (; t, nstep) = iter
+    local (; Ls, Ns) = iter.prob.p.splitting
     if nstep % step_field2D == 0
         @timeit iter.to "Coarse-grained velocity" begin
             # Compute velocity on grid
             coarse_grained_velocity_on_grid!(us, us_hat, ℓ_filt, iter.cache_bs, plan_fft_c2r)
+            cd(outdir) do
+                xs = range(0, Ls[1]; length = Ns[1] + 1)[1:(end - 1)]
+                ys = range(0, Ls[2]; length = Ns[2] + 1)[1:(end - 1)]
+                fname = "velocity_$(nstep).vtkhdf"
+                results_to_vtkhdf(fname, (xs, ys), "velocity" => us)
+                tsf_grid[t] = fname
+                save("velocity.vtkhdf.series", tsf_grid)
+            end
             # Store values
             push!(times_field2D, t)
             istart = lastindex(u_xy_2D)
@@ -376,13 +428,13 @@ while iter.t < iter.prob.tspan[2]
     end
     if nstep % 1 == 0
         @timeit iter.to "Save checkpoint" cd(outdir) do
-            fname = "tkachenko_$(iter.nstep).vtkhdf"
+            fname = "vortices_$(iter.nstep).vtkhdf"
             save_checkpoint(fname, iter) do io
                 io["streamfunction"] = iter.ψs
                 io["velocity"] = iter.vs
             end
             tsf[iter.t] = fname
-            save("tkachenko.vtkhdf.series", tsf)
+            save("vortices.vtkhdf.series", tsf)
         end
     end
     step!(iter)
