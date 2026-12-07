@@ -4,6 +4,7 @@ using VortexPasta.BiotSavart
 using VortexPasta.BiotSavart: Vec2
 using VortexPasta.Timestepping
 using VortexPasta.Diagnostics
+using LinearAlgebra: ⋅
 
 function define_leapfrogging_point_vortices(dist_x, dist_y, Ls)
     Lx, Ly = Ls
@@ -106,6 +107,25 @@ end
     @test length(iter.vortices) == 2     # a dipole was removed
     @test sum(iter.vortices.signs) == 0  # we still have neutral charge
     @test iter.vs[1] ≈ iter.vs[2]  # the two vortices left have the same velocity (they are a dipole, they move in parallel)
+end
+
+## Test minimal energy mode (in the end all vortices get annihilated)
+
+@testset "MinimalEnergy mode" begin
+    Tsim = 100.0
+    prob = @inferred PointVortexProblem(vortices, Tsim, params)
+    iter = @inferred init(prob, RK4(); dt = 0.01, mode = MinimalEnergy(), annihilate = AnnihilateFast(dist_y / 10))
+    @test iter.vL != iter.vs
+    for i in eachindex(iter.vL)
+        @test iter.vL[i] ⋅ iter.vs[i] == 0 # they're orthogonal
+    end
+    status = Timestepping.SUCCESS
+    while iter.t < iter.prob.tspan[2]
+        status = step!(iter)
+        status == Timestepping.SUCCESS || break
+    end
+    @test status == Timestepping.NO_VORTICES_LEFT  # simulation ends when both dipoles have annihilated
+    @test isempty(iter.vortices)
 end
 
 ## Test checkpoints

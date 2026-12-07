@@ -65,6 +65,7 @@ using ..Forcing: Forcing, AbstractForcing, AbstractDissipation, NoForcing, NoDis
 # See https://docs.sciml.ai/CommonSolve/stable/
 import CommonSolve: init, solve!, step!
 using LinearAlgebra: ×
+using AcceleratedKernels: AcceleratedKernels as AK
 using OhMyThreads: OhMyThreads, DynamicScheduler, SerialScheduler, tforeach
 
 using Accessors: @delete  # allows to remove entry from (Named)Tuple

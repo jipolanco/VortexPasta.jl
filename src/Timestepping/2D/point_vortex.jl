@@ -5,7 +5,8 @@ export PointVortexProblem, PointVortexSolver,
 using ..BiotSavart:
     Vec2, PointVortices, ParamsPointVortex, SignValue, UP, DOWN,
     PointVortexSigns, PointVortexVelocities, PointVortexScalars,
-    PointVortexState, PointVortexCache
+    PointVortexState, PointVortexCache,
+    ZetaHat
 
 using ..Reconnections:
     AbstractAnnihilationCache,
@@ -110,6 +111,7 @@ struct PointVortexSolver{
         T <: AbstractFloat,
         Problem <: PointVortexProblem{T},
         Vortices <: PointVortexState{T},
+        Mode <: SimulationMode,
         Quantities <: NamedTuple,
         Adaptivity <: AdaptivityCriterion,
         CacheAnnihilate <: AbstractAnnihilationCache,
@@ -128,6 +130,7 @@ struct PointVortexSolver{
     } <: AbstractSolver{T}
     prob::Problem
     vortices::Vortices
+    mode::Mode
     quantities::Quantities  # stored fields: (vs, ψs) + optional ones (vn, vf, ...)
     time::TimeInfo
     dtmin::T
@@ -154,6 +157,9 @@ end
 function Base.show(io_in::IO, iter::PointVortexSolver)
     io = IOContext(io_in, :prefix => " │  ")  # this may be used by some `show` functions, for example for the forcing
     print(io, "PointVortexSolver with fields:")
+    if iter.mode !== DefaultMode()
+        print(io, "\n ├─ mode: ", iter.mode)
+    end
     print(io, "\n ├─ prob: ", iter.prob)
     print(io, "\n ├─ vortices: ", iter.vortices)
     print(io, "\n ├─ vL: ", summary(iter.vL))
@@ -259,6 +265,10 @@ either [`step!`](@ref) or [`solve!`](@ref).
   For now, only [`SmallScaleDissipationBS`](@ref) is supported in 2D, other options will
   probably not work.
 
+- `mode = DefaultMode()`: may be used to change the default simulation mode.
+  Pass `mode = MinimalEnergy()` to perform "imaginary-time" evolution, i.e. to find a minimal
+  energy state starting from a given initial condition.
+
 - `timer = TimerOutput("VortexFilament")`: an optional `TimerOutput` for
   recording the time spent on different functions.
 """
@@ -274,6 +284,7 @@ function init(
         affect_t!::AffectTime = default_callback(),
         forcing::AbstractForcing = NoForcing(),
         dissipation::AbstractDissipation = NoDissipation(),
+        mode::SimulationMode = DefaultMode(),
         step_diagnostics::Int = 1,
         step_adaptivity::Int = 1,
         step_annihilate::Int = 1,
@@ -294,18 +305,7 @@ function init(
 
     # Note: in the absence of external velocities (forcing, dissipation), vL is aliased to vs.
     quantities_base = (; vs, ψs, vL_buf, vL = vs)
-
-    quantities_with_forcing = if forcing isa NoForcing
-        quantities_base
-    else
-        (; quantities_base..., vf = similar(vs), vL = similar(vs))
-    end
-
-    quantities = if dissipation isa NoDissipation
-        quantities_with_forcing
-    else
-        (; quantities_with_forcing..., vdiss = similar(vs), vL = similar(vs))
-    end
+    quantities = _add_quantities(mode, _add_quantities(dissipation, _add_quantities(forcing, quantities_base)))
 
     cache_annihilate = Reconnections.init_cache(annihilate, vortices, Ls)
     cache_bs = BiotSavart.init_cache(prob.p; timer)
@@ -341,7 +341,7 @@ function init(
     step_annihilate > 0 || throw(ArgumentError("step_annihilate should be positive"))
 
     iter = PointVortexSolver(
-        prob, vortices, quantities, time, dtmin, adaptivity_, cache_annihilate, cache_bs,
+        prob, vortices, mode, quantities, time, dtmin, adaptivity_, cache_annihilate, cache_bs,
         cache_timestepper, fold_periodic, affect_, affect_t_, callback_,
         step_diagnostics, step_adaptivity, step_annihilate,
         forcing, forcing_cache, dissipation, dissipation_cache,
@@ -358,6 +358,15 @@ function init(
 
     iter
 end
+
+_add_quantities(::NoForcing, quantities) = quantities
+_add_quantities(::AbstractForcing, quantities) = (; quantities..., vf = similar(quantities.vs), vL = similar(quantities.vs))
+
+_add_quantities(::NoDissipation, quantities) = quantities
+_add_quantities(::AbstractDissipation, quantities) = (; quantities..., vdiss = similar(quantities.vs), vL = similar(quantities.vs))
+
+_add_quantities(::DefaultMode, quantities) = quantities
+_add_quantities(::MinimalEnergy, quantities) = (; quantities..., vL = similar(quantities.vs))
 
 get_vortices(iter::PointVortexSolver) = iter.vortices  # positions + signs (PointVortexState)
 get_vortex_positions(iter::PointVortexSolver) = iter.vortices.points  # positions vector

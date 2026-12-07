@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Add 2D Tkachenko wave example (using point vortex simulations in rotating frame).
 
+- Implement `MinimalEnergy` mode for point vortex simulations.
+
 ## [0.36.2] - 2026-11-27
 
 ### Added

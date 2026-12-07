@@ -20,7 +20,20 @@ function update_values_at_point_vortices!(
             @timeit to "Add dissipation" apply_dissipation!(fields, iter, vortices, t)
         end
     end
+    # (2) Modify final velocities if running in non-default mode (optional)
+    if iter.mode === MinimalEnergy() && haskey(fields, :velocity)
+        # Replace velocities (which will be used for advection) with -s⃗′ × v⃗ₛ
+        @timeit to "MinimalEnergy mode" _minimal_energy_velocities!(fields.velocity, vortices)
+    end
     fields
+end
+
+function _minimal_energy_velocities!(vL::AbstractVector, vortices::PointVortexState)
+    AK.foreachindex(vL) do i
+        s = @inbounds vortices.signs[i]
+        @inbounds vL[i] = s * (vL[i] × ZetaHat())
+    end
+    vL
 end
 
 # Case where only the velocity is passed (generally used in internal RK substeps).
