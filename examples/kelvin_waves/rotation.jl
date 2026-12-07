@@ -3,6 +3,7 @@
 
 using VortexPasta
 using VortexPasta.BiotSavart
+using VortexPasta.BiotSavart: Vec2
 using VortexPasta.Diagnostics
 using VortexPasta.Filaments
 using VortexPasta.Filaments: Vec3
@@ -132,49 +133,76 @@ function integrate_incremental!(f::F, ys, xs; quad) where {F}
     ys
 end
 
-# Perform "imaginary-time" evolution to find a stable equilibrium (minimal energy) configuration.
-function find_stable_equilibrium!(xs::AbstractVector{T}, ys::AbstractVector{T}; Ls, rtol = T(1e-6), verbose = false, checkpoints = false) where {T}
-    # We perform a pseudo-2D simulation with very few points in z.
-    @info "Performing imaginary-time evolution"
-    N = 4
-    Lx, Ly, _ = Ls
-    ℓ = sqrt(Lx * Ly / length(xs))  # mean inter-vortex distance
-    Lz = min(Lx, Ly)  # this is not physically relevant here
-    Ls = (Lx, Ly, Lz)
-    ε = ℓ / 100  # random perturbation strength
-    rng = StableRNG(42)
-    fs = map(eachindex(xs, ys)) do i
-        x, y = xs[i], ys[i]
-        x += ε * randn(rng, T)
-        y += ε * randn(rng, T)
-        # Add small random perturbation just in case we're at an unstable equilibrium (maximal energy)
-        Filaments.init(ClosedFilament{T}, N, FourierMethod()) do τ
-            z = τ * Lz  # note: τ ∈ [0, 1]
-            Vec3(x, y, z)
+# If the parameters are correctly chosen, this generates a perfectly regular triangular
+# lattice (made of equilateral triangles).
+# For this, a good choice is Ly = Lx * sqrt(3) / 2 and ny = nx.
+function generate_triangular_lattice(Ls, nx::Integer, ny::Integer = nx)
+    Lx, Ly = Ls
+    nvortices = nx * ny
+    T = eltype(Ls)
+    nvortices == 1 && return [Lx / 2], [Ly / 2]
+    @assert nx * ny == nvortices
+    xgrid = range(0, Lx; length = 2 * nx + 1)  # 2 * nx locations
+    ygrid = range(0, Ly; length = 1 * ny + 1)
+    xgrid = xgrid .+ (xgrid[2] / 2)  # coordinate shift (just so vortices are not right on the boundaries)
+    ygrid = ygrid .+ (ygrid[2] / 2)  # coordinate shift (just so vortices are not right on the boundaries)
+    xs = Vector{T}(undef, nvortices)
+    ys = Vector{T}(undef, nvortices)
+    n = 0
+    for j in 1:ny
+        y = ygrid[j]
+        for i in 1:nx
+            x = xgrid[2i - isodd(j)]
+            n += 1
+            xs[n] = x
+            ys[n] = y
         end
     end
+    @assert n == nvortices
+    xs, ys
+end
+
+# Perform "imaginary-time" evolution to find a stable equilibrium (minimal energy) configuration.
+function find_stable_equilibrium!(
+        xs::AbstractVector{T}, ys::AbstractVector{T};
+        Ls, rtol = T(1.0e-6),
+        verbose = false, checkpoints = false,
+        ε = zero(T),  # random perturbation strength
+        outdir = pwd(),
+    ) where {T}
+    @info "Performing imaginary-time evolution"
+    Lx, Ly = Ls
+    ℓ = sqrt(Lx * Ly / length(xs))  # mean inter-vortex distance
+    rng = StableRNG(42)
+    points = map(eachindex(xs, ys)) do i
+        x, y = xs[i], ys[i]
+        if !iszero(ε)
+            x += ε * randn(rng, T)
+            y += ε * randn(rng, T)
+        end
+        Vec2(x, y)
+    end
+    signs = map(_ -> UP, points)
+    vortices = PointVortexState(points, signs)
     rcut = min(Ls...) / 3
     Γ = one(T)
-    params = ParamsBiotSavart(;
-        Γ, a = T(1e-7), Δ = T(1/2),
-        splitting = KaiserBesselSplitting(; Ls, β = 14.0, rcut),
-        # backend_short = NaiveShortRangeBackend(),
+    params = ParamsPointVortex(;
+        Γ,
+        splitting = GaussianSplitting(; Ls = (Lx, Ly), β = 4.0, rcut),
         backend_short = CellListsBackend(),
         backend_long = NonuniformFFTsBackend(m = HalfSupport(4)),
-        quadrature = GaussLegendre(3),
     )
     if verbose
         println(params)
     end
     tsim = one(T)  # ignored
-    prob = VortexFilamentProblem(fs, tsim, params)
+    prob = PointVortexProblem(vortices, tsim, params)
     println(prob)
-    scheme = Strang(RK4(), RK4(); nsubsteps = 4)
-    # scheme = RK4()
-    iter = init(prob, scheme; dt = one(T), adaptivity = AdaptBasedOnSegmentLength(2.0) | AdaptBasedOnVelocity(0.1), mode = MinimalEnergy())
+    dt = 0.1 * ℓ^2 / Γ
+    iter = init(prob, Vern8(); dt, adaptivity = AdaptBasedOnVelocity(ℓ / 100), mode = MinimalEnergy())
     atol = rtol * Γ / ℓ  # maximum allowed velocity
     atol² = atol^2
-    max_squared_velocity(iter) = maximum(vs -> maximum(v⃑ -> sum(abs2, v⃑), vs), iter.vs)
+    max_squared_velocity(iter) = maximum(v⃑ -> sum(abs2, v⃑), iter.vs)
     v²_max = max_squared_velocity(iter)
     E = Diagnostics.kinetic_energy(iter)
     E_initial = E
@@ -183,19 +211,16 @@ function find_stable_equilibrium!(xs::AbstractVector{T}, ys::AbstractVector{T}; 
     end
     tsf = TimeSeriesFile()
     if checkpoints
-        let fname = "imaginary_time_step$(iter.nstep).vtkhdf"
-            save_checkpoint(fname, iter)
-            tsf[iter.t] = fname
+        cd(outdir) do
+            let fname = "imaginary_time_step$(iter.nstep).vtkhdf"
+                save_checkpoint(fname, iter) do io
+                    io["streamfunction"] = iter.ψs
+                    io["velocity_L"] = iter.vL
+                    io["velocity_s"] = iter.vs
+                end
+                tsf[iter.t] = fname
+            end
         end
-    end
-    function check_straight(f; atol)
-        x, y, _ = f[begin]
-        ok = true
-        for s⃗ in f
-            ok = ok && isapprox(s⃗.x, x; atol)
-            ok = ok && isapprox(s⃗.y, y; atol)
-        end
-        ok
     end
     stats_file = "imaginary_time_stats.dat"
     open(stats_file, "w") do io
@@ -204,9 +229,6 @@ function find_stable_equilibrium!(xs::AbstractVector{T}, ys::AbstractVector{T}; 
     end
     while v²_max > atol²
         step!(iter)
-        if !all(f -> check_straight(f; atol = ℓ * rtol), iter.fs)
-            error("vortices did not remain straight during imaginary time evolution. Try reducing point spacing δ (by changing Lz or N).")
-        end
         v²_max = max_squared_velocity(iter)
         E = Diagnostics.kinetic_energy(iter)
         if iter.nstep % 10 == 0
@@ -219,10 +241,16 @@ function find_stable_equilibrium!(xs::AbstractVector{T}, ys::AbstractVector{T}; 
                 @show iter.nstep, iter.t, iter.dt, E, v²_max/atol²
             end
             if checkpoints
-                let fname = "imaginary_time_step$(iter.nstep).vtkhdf"
-                    save_checkpoint(fname, iter)
-                    tsf[iter.t] = fname
-                    save("imaginary_time.vtkhdf.series", tsf)
+                cd(outdir) do
+                    let fname = "imaginary_time_step$(iter.nstep).vtkhdf"
+                        save_checkpoint(fname, iter) do io
+                            io["streamfunction"] = iter.ψs
+                            io["velocity_L"] = iter.vL
+                            io["velocity_s"] = iter.vs
+                        end
+                        tsf[iter.t] = fname
+                        save("imaginary_time.vtkhdf.series", tsf)
+                    end
                 end
             end
         end
@@ -230,12 +258,11 @@ function find_stable_equilibrium!(xs::AbstractVector{T}, ys::AbstractVector{T}; 
     if verbose
         println(iter.to)
     end
-    E = Diagnostics.kinetic_energy(iter; quad = params.quad)
-    @assert E < E_initial  # we minimised the energy
+    E = Diagnostics.kinetic_energy(iter)
+    @assert E <= E_initial  # we minimised the energy
     # Now copy back the equilibrium positions.
-    for i in eachindex(xs, ys, iter.fs)
-        f = iter.fs[i]
-        x, y, _ = f[begin]
+    for i in eachindex(iter.vortices)
+        (x, y), sign = iter.vortices[i]
         xs[i] = x
         ys[i] = y
     end
@@ -243,7 +270,8 @@ function find_stable_equilibrium!(xs::AbstractVector{T}, ys::AbstractVector{T}; 
 end
 
 function run_simulation(;
-        nvortices = 4,       # number of vortices (typically multiple of 4)
+        nvortices_x = 4,     # number of vortices in x
+        nvortices_y = nvortices_x,
         Ls = (2π, 2π, 2π),   # domain period
         N = 64,              # number of points per vortex (= line resolution)
         Γ = 1.0, a = 1e-7, Δ = 0,
@@ -256,8 +284,10 @@ function run_simulation(;
         method = QuinticSplineMethod(),  # filament discretisation method
         rcut_factor = 2/5,
         dt_factor = 1.0,
+        scheme = RK4(),
         nrotations = 4,  # number of rotation periods to simulate
         nsave = 100,     # number of checkpoints to save
+        outdir = pwd(),
     )
     #== Biot-Savart parameters ==#
     rcut = min(Ls...) * rcut_factor
@@ -289,11 +319,19 @@ function run_simulation(;
     rng = StableRNG(42)        # initialise random number generator (RNG)
 
     # Determine stable equilibrium positions using imaginary-time evolution.
-    # We start from random vortex positions.
-    xs_base = Ls[1] * rand(rng, nvortices)
-    ys_base = Ls[2] * rand(rng, nvortices)
-    find_stable_equilibrium!(xs_base, ys_base; Ls, verbose = true, checkpoints = true)
+
+    # Start from random vortex positions:
+    # xs_base = Ls[1] * rand(rng, nvortices)
+    # ys_base = Ls[2] * rand(rng, nvortices)
+
+    # Start from stable lattice:
+    xs_base, ys_base = generate_triangular_lattice((Ls[1], Ls[2]), nvortices_x, nvortices_y)
+
+    # This doesn't do anything if the initial condition is the regular lattice:
+    find_stable_equilibrium!(xs_base, ys_base; Ls, verbose = true, checkpoints = true, outdir)
     w_equilibrium = complex.(xs_base, ys_base)  # equilibrium position (x + iy) of each filament
+
+    nvortices = length(xs_base)
 
     # Apply random perturbations in XY plane
     if Axy_rms > 0
@@ -363,13 +401,15 @@ function run_simulation(;
         end
         if t ≥ t_save_next[]
             t_save_next[] += t_save_step
-            local fname = "rotation_$nstep.vtkhdf"
-            save_checkpoint(fname, iter; refinement = 4) do io
-                io["curvature"] = CurvatureScalar()
-                io["velocity"] = iter.vL
+            cd(outdir) do
+                local fname = "rotation_$nstep.vtkhdf"
+                save_checkpoint(fname, iter; refinement = 4) do io
+                    io["curvature"] = CurvatureScalar()
+                    io["velocity"] = iter.vL
+                end
+                tsf[t] = fname
+                save("rotation.vtkhdf.series", tsf)
             end
-            tsf[t] = fname
-            save("rotation.vtkhdf.series", tsf)
         end
         push!(times, t)
         push!(energy, E)
@@ -384,7 +424,6 @@ function run_simulation(;
     # Determine timestep and temporal scheme
     δ = Lz / N  # line resolution (assuming nearly straight lines)
     dt_kw = BiotSavart.kelvin_wave_period(params, δ)
-    scheme = RK4()
     dt = dt_factor * dt_kw
     # scheme = Strang(RK4(); nsubsteps = 4)  # Strang splitting allows to use larger timesteps
     # dt = 2 * dt_factor * scheme.nsubsteps * dt_kw
@@ -401,6 +440,7 @@ function run_simulation(;
     scatterlines(times, vortex_length_extra; axis = (xlabel = "Time", ylabel = "Normalised perturbation amplitude"))
     @show std(vortex_length) / L_equilibrium
     @show (vortex_length[end] - vortex_length[begin]) / L_equilibrium
+    @show std(energy) / energy[begin]
 
     (;
         N, Ω, ℓ, params, times, energy, vortex_length, positions,
@@ -551,10 +591,13 @@ end
 ## Run simulation
 
 Lz = 2π / 1   # domain period (vertical)
-Lx = 2π / 32  # domain period (horizontal) -- this is proportional to the inter-vortex distance
-
+Lx = 2π / 16  # domain period (horizontal) -- this is proportional to the inter-vortex distance
 Ly = Lx * sqrt(3) / 2  # hexagonal lattice (this reduces aspect ratio Lx:Ly)
-nvortices = (2 * 1)^2  # must be (2n)² for aspect ratio 2:√3
+Ls = (Lx, Ly, Lz)
+
+nvortices_x = 4
+nvortices_y = nvortices_x
+nvortices = nvortices_x * nvortices_y
 
 Γ = 1.0   # circulation
 a = 1e-7  # vortex core size
@@ -574,26 +617,35 @@ Ax = 0e-2 * Lx
 Ay = Ax
 Axy_rms = 0 * ℓ / 100  # amplitude of random horizontal perturbation
 kx = 1; ky = 1
-nrotations = 4
+nrotations = 10
 nsave = 100 * nrotations
 rcut_factor = 0.4  # for performance: balance between short and long-range (max 2/5)
-dt_factor = 0.5    # small dt probably needed for strong rotations
+
+# scheme = RK4()
+# dt_factor = 0.5    # small dt probably needed for strong rotations
+
+scheme = Vern8()
+dt_factor = 1.5
+
+method = QuinticSplineMethod()  # filament discretisation method
+outdir = "output"
+mkpath(outdir)
 
 # Test imaginary time evolution
 # let Ly = Lx * sqrt(3), rng = StableRNG(55), Nvort = 64
 #     local xs = Lx * rand(rng, Nvort)
 #     local ys = Ly * rand(rng, Nvort)
-#     find_stable_equilibrium!(xs, ys; Ls = (Lx, Ly, Lz), verbose = true, checkpoints = true)
+#     find_stable_equilibrium!(xs, ys; Ls = (Lx, Ly), verbose = true, checkpoints = true, outdir = "output")
 # end
 
-method = QuinticSplineMethod()  # filament discretisation method
-
 results = run_simulation(;
-    nvortices, Γ, a, Ls = (Lx, Ly, Lz), N, in_phase_perturbation,
+    nvortices_x, nvortices_y,
+    Γ, a, Ls, N, in_phase_perturbation,
     Az_rms, method,
     Ax, Ay, kx, ky, nrotations,
     Axy_rms,
-    rcut_factor, dt_factor,
+    rcut_factor, dt_factor, scheme,
+    outdir,
 )
 
 ## Spatiotemporal analysis
