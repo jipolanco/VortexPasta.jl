@@ -10,11 +10,18 @@ using VortexPasta.Filaments: Vec3
 using VortexPasta.FilamentIO
 using VortexPasta.Quadratures: Quadratures, GaussLegendre
 using VortexPasta.PredefinedCurves: PeriodicLine, define_curve
+using VortexPasta.Forcing
 using VortexPasta.Timestepping
+using TimerOutputs: @timeit
+using AcceleratedKernels: AcceleratedKernels as AK
+using StaticArrays: SVector
+using LinearAlgebra: mul!
+using FFTW: FFTW
 using StableRNGs: StableRNG  # for deterministic random number generation
 using Bessels: besselk0  # used in dispersion relation of KWs under rotation
 using FFTW: fft, bfft, fft!, bfft!, fftfreq, fftshift
 using DSP: DSP  # for Fourier analysis / window functions
+using HDF5: HDF5
 using Statistics: std
 using GLMakie, CairoMakie, MathTeXEngine  # for plots
 using InverseFunctions: InverseFunctions
@@ -71,8 +78,8 @@ function random_perturbation!(rng, ws::AbstractVector{<:Complex}; Lz::Real, Az_r
     # First define perturbation in Fourier space
     ks = fftfreq(N, 2π * N / Lz)  # wavenumbers
     kmax = π * N / Lz
-    # kmax_perturb = 0.5 * kmax   # perturb up to this wavenumber (to avoid issues at the discretisation scale)
-    kmax_perturb = kmax   # perturb up to this wavenumber
+    kmax_perturb = 0.5 * kmax   # perturb up to this wavenumber (to avoid issues at the discretisation scale)
+    # kmax_perturb = kmax   # perturb up to this wavenumber
     for i in eachindex(ws, ks)
         kabs = abs(ks[i])
         if 0 < kabs <= kmax_perturb
@@ -133,6 +140,41 @@ function integrate_incremental!(f::F, ys, xs; quad) where {F}
     ys
 end
 
+# Retrieve Fourier-space velocity from simulation cache, and use it to evaluate a
+# coarse-grained (Gaussian-filtered) velocity on a regular grid in physical space.
+# Here both `us` and `us_hat` will be modified and to contain the coarse-grained velocity in
+# physical and Fourier spaces.
+# Moreover, `ℓ` is the filtering scale and `plan_c2r` is a complex-to-real FFT plan.
+function coarse_grained_velocity_on_grid!(us::NTuple{3}, us_hat::NTuple{3}, ℓ::Real, cache::BiotSavart.BiotSavartCache, plan_c2r)
+    # 1. Get data from BS cache
+    (; field, wavenumbers, state) = BiotSavart.get_longrange_field_fourier(cache.longrange)
+    @assert state.quantity == :velocity && state.smoothing_scale == 0  # cache currently contains the unfiltered velocity
+    size.(field) == size.(us_hat) || throw(ArgumentError("wrong size of us_hat"))
+
+    # 2. Compute coarse-grained velocity in Fourier space
+    inds = CartesianIndices(us_hat[1])
+    ℓ²_half = ℓ * ℓ / 2
+    backend = AK.get_backend(field[1])
+    AK.foreachindex(inds; backend) do I
+        @inbounds begin
+            k⃗ = SVector(map(getindex, wavenumbers, Tuple(I)))  # = (kx, ky, kz)
+            k² = sum(abs2, k⃗)
+            û = SVector(map(w -> @inbounds(w[I]), field))  # = v̂(k⃗)
+            g = exp(-k² * ℓ²_half)  # Gaussian filter
+            for d in eachindex(us_hat)
+                us_hat[d][I] = g * û[d]
+            end
+        end
+    end
+
+    # 3. Inverse FFT
+    for d in eachindex(us, us_hat)
+        mul!(us[d], plan_c2r, us_hat[d])
+    end
+
+    us
+end
+
 # If the parameters are correctly chosen, this generates a perfectly regular triangular
 # lattice (made of equilateral triangles).
 # For this, a good choice is Ly = Lx * sqrt(3) / 2 and ny = nx.
@@ -160,6 +202,64 @@ function generate_triangular_lattice(Ls, nx::Integer, ny::Integer = nx)
     end
     @assert n == nvortices
     xs, ys
+end
+
+# Case of a 3D field
+function results_to_vtkhdf(filename, coords::NTuple{3, AbstractRange}, datasets::Pair{String}...)
+    dims = map(length, coords)
+    HDF5.h5open(filename, "w") do io
+        gtop = HDF5.create_group(io, "VTKHDF")
+        attrs = HDF5.attributes(gtop)
+        attrs["Version"] = [2, 2]  # VTKHDF format version
+        attrs["Type"] = "ImageData"
+        attrs["WholeExtent"] = [0, dims[1] - 1, 0, dims[2] - 1, 0, dims[3] - 1]
+        attrs["Origin"] = collect(map(first, coords))
+        attrs["Spacing"] = collect(map(step, coords))
+        attrs["Direction"] = [1, 0, 0, 0, 1, 0, 0, 0, 1]
+        gpoint = HDF5.create_group(gtop, "PointData")
+        for (name, data) in datasets
+            field_to_vthkdf(gpoint, name, data)
+        end
+    end
+end
+
+# Case of a 2D field
+function results_to_vtkhdf(filename, coords_in::NTuple{2, AbstractRange{T}}, datasets::Pair{String}...) where {T}
+    zs = zero(T):zero(T)
+    coords = (coords_in..., zs)
+    dims = map(length, coords)
+    HDF5.h5open(filename, "w") do io
+        gtop = HDF5.create_group(io, "VTKHDF")
+        attrs = HDF5.attributes(gtop)
+        attrs["Version"] = [2, 2]  # VTKHDF format version
+        attrs["Type"] = "ImageData"
+        attrs["WholeExtent"] = [0, dims[1] - 1, 0, dims[2] - 1, 0, dims[3] - 1]
+        attrs["Origin"] = collect(map(first, coords))
+        attrs["Spacing"] = collect(map(step, coords))
+        attrs["Direction"] = [1, 0, 0, 0, 1, 0, 0, 0, 1]
+        gpoint = HDF5.create_group(gtop, "PointData")
+        for (name, data) in datasets
+            field_to_vthkdf(gpoint, name, data)
+        end
+    end
+end
+
+# Write 2D or 3D scalar field
+function field_to_vthkdf(g, name, u::AbstractMatrix)
+    g[name] = u
+end
+
+# Write 2D or 3D vector field
+function field_to_vthkdf(g, name, us::NTuple{N, AbstractArray{T}}) where {N, T}
+    dims = size(us[1])
+    datatype = HDF5.datatype(T)
+    dataspace = HDF5.dataspace((N, dims...))
+    dset = HDF5.create_dataset(g, name, datatype, dataspace)
+    colons = map(_ -> Colon(), dims)
+    for n in 1:N
+        dset[n, colons...] = us[n]
+    end
+    nothing
 end
 
 # Perform "imaginary-time" evolution to find a stable equilibrium (minimal energy) configuration.
@@ -285,6 +385,8 @@ function run_simulation(;
         rcut_factor = 2/5,
         dt_factor = 1.0,
         scheme = RK4(),
+        dissipation = NoDissipation(),
+        external_velocity = nothing,
         nrotations = 4,  # number of rotation periods to simulate
         nsave = 100,     # number of checkpoints to save
         outdir = pwd(),
@@ -367,6 +469,18 @@ function run_simulation(;
     # Rotation rate (Feynman's rule)
     Ω = params.Γ / (2 * ℓ^2)
 
+    # Initialise arrays and FFT plan for obtaining coarse-grained velocity field in physical space
+    (; Ns) = params.splitting
+    coords_grid = map(Ns, Ls) do N, L
+        range(0, L; length = N + 1)[1:N]
+    end
+    Ns_hat = (Ns[1] ÷ 2 + 1, Ns[2], Ns[3])  # grid size in Fourier space
+    us_hat = map(_ -> Array{Complex{T}}(undef, Ns_hat), Ns_hat)  # (ux, uy, uz) arrays in Fourier space
+    us = map(_ -> Array{T}(undef, Ns), Ns)  # (ux, uy, uz) arrays in physical space
+    plan_fft_c2r = FFTW.plan_brfft(us_hat[1], Ns[1]; flags = FFTW.MEASURE)  # plan for complex-to-real FFT
+    dx = Ls[1] / Ns[1]
+    ℓ_filt = 3.0 * dx  # filtering scale; ensures that field falls below epsilon machine at k = kmax
+
     #== Run simulation ==#
     # Initialise problem
     # Tsim = 1 * BiotSavart.kelvin_wave_period(params, Lz)  # total simulation time
@@ -381,9 +495,11 @@ function run_simulation(;
     positions = ComplexF64[]  # will contain vortex positions (w = x + im * y) at each timestpp
 
     tsf = TimeSeriesFile()
+    tsf_grid = TimeSeriesFile()
 
     t_save_step = (prob.tspan[2] - prob.tspan[1]) / (nsave + 1)
     t_save_next = Ref(prob.tspan[1])
+    E_init = Ref(0.0)  # set at the beginning of the simulation
 
     function callback(iter)
         local (; nstep, t,) = iter
@@ -391,19 +507,30 @@ function run_simulation(;
         local (; Ls,) = iter.prob.p
         if nstep == 0  # make sure vectors are empty at the beginning of the simulation
             foreach(empty!, (times, energy, vortex_length, positions, tsf))
+            E_init[] = Diagnostics.kinetic_energy(iter; quad = GaussLegendre(3))
             t_save_next[] = tspan[1]
         end
         local E = Diagnostics.kinetic_energy(iter; quad = GaussLegendre(3))
+        local E₀ = E_init[]
         local Lvort = Diagnostics.filament_length(iter; quad = GaussLegendre(3))
         t_rel = (t - tspan[1]) / (tspan[2] - tspan[1])
         if nstep % 10 == 0
-            @show nstep, t, t_rel, E, Lvort
+            @show nstep, t, t_rel, (E - E₀) / E₀, Lvort
         end
         if t ≥ t_save_next[]
             t_save_next[] += t_save_step
+            @timeit iter.to "Coarse-grained velocity field" begin
+                @timeit iter.to "Compute" coarse_grained_velocity_on_grid!(us, us_hat, ℓ_filt, iter.cache_bs, plan_fft_c2r)
+                @timeit iter.to "Save" cd(outdir) do
+                    local fname = "fields_$nstep.vtkhdf"
+                    results_to_vtkhdf(fname, coords_grid, "velocity" => us)
+                    tsf_grid[t] = fname
+                    save("fields.vtkhdf.series", tsf_grid)
+                end
+            end
             cd(outdir) do
                 local fname = "rotation_$nstep.vtkhdf"
-                save_checkpoint(fname, iter; refinement = 4) do io
+                save_checkpoint(fname, iter; refinement = 1) do io
                     io["curvature"] = CurvatureScalar()
                     io["velocity"] = iter.vL
                 end
@@ -429,10 +556,13 @@ function run_simulation(;
     # dt = 2 * dt_factor * scheme.nsubsteps * dt_kw
 
     # Initialise and run simulation
-    iter = init(prob, scheme; dt, callback)
+    iter = init(prob, scheme; dt, callback, dissipation, external_velocity)
     println(iter, '\t')
-    solve!(iter)
-    println(iter.to)  # show timing information
+    try
+        solve!(iter)
+    finally
+        println(iter.to)  # show timing information
+    end
 
     # Check average evolution of vortex length (wrt length of equilibrium position)
     L_equilibrium = length(fs) * Lz
@@ -603,13 +733,11 @@ nvortices = nvortices_x * nvortices_y
 a = 1e-7  # vortex core size
 ℓ = sqrt(Lx * Ly / nvortices)
 Ω = Γ / (2 * ℓ^2)
-kz_min = 2π / Lz
-(Γ / 4π) * kz_min^2 * log(ℓ / a)
 
 # Initial vortices
 N = 64            # number of discretisation points per line
 δ = Lz / N
-@show δ / ℓ
+@show ℓ / δ
 
 in_phase_perturbation = true  # perturbations of all vortices are in phase?
 Az_rms = 1e-4 * Lz   # amplitude of random perturbation (rms value)

@@ -520,8 +520,9 @@ either [`step!`](@ref) or [`solve!`](@ref).
 - `timer = TimerOutput("VortexFilament")`: an optional `TimerOutput` for
   recording the time spent on different functions.
 
-- `external_velocity` / `external_streamfunction`: allows to add an external velocity field to
-  "force" the filaments. See "Adding an external velocity" below for more details.
+- `external_velocity = nothing` / `external_streamfunction = nothing`: these allow to add an
+  external velocity field to "force" the filaments. See "Adding an external velocity" below
+  for more details.
 
 - `stretching_velocity`: allows to add an external "stretching" velocity to the filaments.
   This can be considered as an external energy (or length) injection mechanism.
