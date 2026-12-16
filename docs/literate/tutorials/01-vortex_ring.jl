@@ -211,20 +211,19 @@ nothing  # hide
 # See the [Parameter selection](@ref Ewald-parameters) section for an advice on how to set
 # them.
 #
-# Following that page, we start by setting the resolution ``M`` of the numerical grid used
-# for long-range computations and the accuracy parameter ``β``, and we set the other
-# parameters based on that:
+# We start by setting the resolution `M` of the numerical grid used
+# for long-range computations and the wanted relative accuracy `rtol`, and create an Ewald
+# splitting configuration based on those values:
 
 using VortexPasta.BiotSavart
-M = floor(Int, 64 * 2/3)  # we prefer if the FFT size is a power of 2, here M′ = σM = 64 (where σ = 1.5)
-β = 3.5                   # non-dimensional accuracy parameter (β = 3.5 corresponds to 6-digit accuracy)
-splitting = GaussianSplitting(;
-    β,
+M = 32  # grid size for long-range computations (this has basically no impact on accuracy, but can influence performance)
+splitting = KaiserBesselSplitting(;
+    rtol = 1e-6,     # relative tolerance for Biot-Savart computations
     Ls = (L, L, L),  # same domain size in all directions
     Ns = (M, M, M),  # same long-range resolution in all directions
 )
 
-# See also [`GaussianSplitting`](@ref) for more details.
+# See [`KaiserBesselSplitting`](@ref) for more details.
 
 # Additionally, we can optionally set the parameters for numerical integration.
 # In particular, we can set the quadrature rule used to approximate line integrals within each filament
@@ -291,7 +290,7 @@ nothing  # hide
 # Note that there are some (very small) fluctuations of the velocity about the mean.
 # As discussed and verified further below, this is explained by periodicity effects, as the
 # vortex ring is affected by its periodic images.
-# Furthermore, different points along the ring are at different distances from the images,
+# Different points along the ring are at different distances from the images,
 # and therefore the velocity induced by the images varies slightly as we move along the
 # vortex ring.
 # In other words, periodicity introduces a slight anisotropy on the behaviour of the vortex ring.
@@ -300,12 +299,8 @@ nothing  # hide
 
 fig = Figure()
 ax = Axis3(fig[1, 1]; aspect = :data)
-zlims!(ax, 0.5, 1.5)
-plot!(
-    ax, fs[1], vs[1];
-    refinement = 4,
-    arrows3d = (lengthscale = 0.5,),
-)
+plot!(ax, fs[1]; refinement = 4)
+arrows3d!(ax, fs[1], vs[1]; color = :white, lengthscale = 0.6)
 fig
 
 # ### Comparison with analytical expression
@@ -434,9 +429,8 @@ relative_difference_inf = (v_ring - vz_inf) / v_ring
 # simulation; and (3) parameters for Biot--Savart computations (which we already defined as well):
 
 using VortexPasta.Timestepping
-T = L / 2vz       # time it should take for the ring to cross half the periodic box
-tspan = (0.0, T)  # time span; this basically determines when to stop the simulation
-prob = VortexFilamentProblem(fs, tspan, params)
+Tsim = L / 2vz    # total simulation time = time it should take for the ring to cross half the periodic box
+prob = VortexFilamentProblem(fs, Tsim, params)
 
 # The second step is to "initialise" the problem using [`init`](@ref init(::VortexFilamentProblem)).
 # This means choosing a [temporal scheme](@ref Temporal-schemes), an initial timestep, as
@@ -465,10 +459,10 @@ iter = init(prob, RK4(); dt)
 #     criterion, which automatically updates the timestep based on the current minimal
 #     distance between filament nodes.
 #
-# We now call [`solve!`](@ref) to run the simulation until ``t = T = L / 2 v_{\text{ring}}``:
+# We now call [`solve!`](@ref) to run the simulation until ``t = T_{\text{sim}} = L / 2 v_{\text{ring}}``:
 
-solve!(iter)  # run the simulation until t = T
-iter.t / T    # check that the current time is t == T
+solve!(iter)   # run the simulation until t = Tsim
+iter.t / Tsim  # check that the current time is t ≈ Tsim (it may be slightly larger if the timestep dt is constant)
 
 # We can check that, as expected, the ring has crossed half the periodic box:
 
@@ -476,7 +470,7 @@ displacement = @. (iter.fs - prob.fs) / L
 displacement[1]  # prints displacement of the first (and only) filament
 
 # As we can see, the filament nodes have basically only moved in the ``z`` direction by
-# almost exactly ``L / 2``.
+# about ``L / 2``.
 #
 # ### [Accessing the instantaneous simulation state](@id tutorial-vortex-ring-simulation-state)
 #
@@ -510,8 +504,7 @@ displacement[1]  # prints displacement of the first (and only) filament
 iter = init(prob, RK4(); dt)
 while iter.nstep ≤ 20
     ## Print the time and the mean location of the vortex ring every 5 solver iterations.
-    local dt  # avoid "soft scope" warning
-    (; nstep, t, dt,) = iter
+    local (; nstep, t, dt,) = iter
     if nstep % 5 == 0
         Xavg = mean(iter.fs[1])
         println("- step = $nstep, t = $t, dt = $dt")
@@ -575,7 +568,7 @@ fig
 
 record(fig, "vortex_ring.mp4") do io
     recordframe!(io)      # add initial frame (initial condition) to movie
-    while iter.t < 2T
+    while iter.t < 2 * Tsim
         step!(iter)       # run a single timestep
         notify(f_obs)     # tell Makie that filament positions have been updated
         t_obs[] = iter.t  # update displayed time
