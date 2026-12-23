@@ -19,7 +19,7 @@
 # )
 
 using AbstractFFTs
-using AcceleratedKernels: AcceleratedKernels as AK
+using KernelAbstractions: KernelAbstractions as KA
 using FFTW
 using HDF5
 using LinearAlgebra: mul!, ×
@@ -79,8 +79,8 @@ function fields_from_snapshot(file_out, fs, cache::BiotSavart.BiotSavartCache, u
 
     # Filter velocity in Fourier space (this modifies the cache!)
     ℓ² = (ℓ_filt * Δx)^2
-    backend = AK.get_backend(field[1])
-    AK.foreachindex(CartesianIndices(field[1]); backend) do I
+    backend = KA.get_backend(field[1])
+    KA.foreach_index(backend, CartesianIndices(field[1])) do I
         @inbounds begin
             k⃗ = Vec3(map((ks, i) -> @inbounds(ks[i]), wavenumbers, Tuple(I)))  # = (kx, ky, kz)
             k² = sum(abs2, k⃗)
@@ -104,6 +104,10 @@ function fields_from_snapshot(file_out, fs, cache::BiotSavart.BiotSavartCache, u
         mul!(us[i], plan_fft_c2r, field[i])  # us[i] now contains field in physical space
     end
 
+    # (us[1], us[2], us[3]) are scalar 3D fields containing the 3 velocity
+    # components in physical space. At this point we may use them for further
+    # analysis or save them to a binary file (as done below).
+
     # Save fields to VTKHDF
     coords = map(Ns, Ls) do N, L
         range(0, L; length = N + 1)[1:N]
@@ -116,11 +120,17 @@ function fields_from_snapshot(file_out, fs, cache::BiotSavart.BiotSavartCache, u
 end
 
 function read_domain_size(ff::HDF5.File)
-    if !haskey(ff, "/VortexPasta/ParamsBiotSavart")
+    g = nothing
+    for name in ("ParamsBiotSavart", "BiotSavartParams")  # this group changed name in a recent VortexPasta.jl version
+        if haskey(ff, "/VortexPasta/$name")
+            g = HDF5.open_group(ff, "/VortexPasta/$name")
+            break
+        end
+    end
+    if g === nothing
         @warn "`/VortexPasta/ParamsBiotSavart` HDF5 group not found; skipping" filename = HDF5.filename(ff)
         return nothing
     end
-    g = HDF5.open_group(ff, "/VortexPasta/ParamsBiotSavart")
     Ls = g["Ls"][:]::Vector{Float64}
     @assert length(Ls) == 3
     (Ls[1], Ls[2], Ls[3])
@@ -134,14 +144,14 @@ function main()
     Ns = (128, 128, 128)  # dimensions of output grid (doesn't need to match simulation)
     Ls = (2π, 2π, 2π)  # domain dimensions (should match input files)
     ℓ_filt = 3.0       # coarse-graining filter size (in units of Δx = L / N)
-    inputs = String[   # list files to process
+    inputs = String[   # list of files to process
         "../examples/reconnections/output/vortex_rings_coplanar_0.vtkhdf",
     ]
     outdir = "fields"  # output directory (should be different from input!)
     allow_overwrite = true  # allow to overwrite existing files?
     method = QuinticSplineMethod()  # spatial discretisation of vortex lines
-    # quantity = :velocity   # field to save (:velocity, :vorticity)
-    quantity = :vorticity
+    quantity = :velocity   # field to save (:velocity or :vorticity)
+    # quantity = :vorticity
 
     # Alternatively, to process all VTKHDF snapshots in a directory:
     # inputs = String[]
@@ -167,7 +177,7 @@ function main()
     )
     cache = BiotSavart.init_cache(params)
 
-    # Allocate arrays
+    # Allocate arrays which will contain vector fields in physical space
     us = ntuple(d -> Array{T}(undef, Ns), 3)  # = (ux, uy, uz)
 
     # Complex-to-real FFT plan (Fourier -> physical space)
