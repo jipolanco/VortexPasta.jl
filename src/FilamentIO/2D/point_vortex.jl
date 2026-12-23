@@ -28,9 +28,11 @@ function write_vtkhdf(
         @assert periods isa Union{Nothing, Real}
         periods_ = (periods, periods)  # same period in all directions (works with `nothing` too)
     end
-    HDF5.h5open(filename, "w") do io
-        writer = init_vtkhdf(io, vortices; periods = periods_)
-        func(writer)
+    let periods = periods_  # avoid Box in closure (detected with Test.detect_closure_boxes)
+        HDF5.h5open(filename, "w") do io
+            writer = init_vtkhdf(io, vortices; periods)
+            func(writer)
+        end
     end
     nothing
 end

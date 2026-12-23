@@ -13,6 +13,7 @@
 
 using Test
 using InteractiveUtils: versioninfo
+using VortexPasta
 
 ENV["POCL_AFFINITY"] = 1  # not sure if this is useful
 ENV["POCL_CPU_MAX_CU_COUNT"] = Threads.nthreads()  # limit number of CPU threads used by POCLBackend
@@ -43,6 +44,11 @@ println()
 println()
 versioninfo()
 println()
+
+if VERSION >= v"1.14-"
+    boxes = Test.detect_closure_boxes(VortexPasta)
+    @test length(boxes) == 0  # no boxed variables
+end
 
 @info "Running tests with $(Threads.nthreads()) threads"
 
